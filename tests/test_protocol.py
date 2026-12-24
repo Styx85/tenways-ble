@@ -3,6 +3,7 @@ from datetime import datetime
 import pytest
 
 from tenways_ble import protocol
+from tenways_ble.profiles import AGO, LONGTAIL_DUO
 from tenways_ble.protocol import (
     FrameAssembler,
     TenwaysProtocolError,
@@ -175,6 +176,24 @@ def test_malformed_required_field_rejected():
     payload = parse_frame(STATUS_REPLY).payload.replace(bytes.fromhex("0f 01 44"), bytes.fromhex("0f 02 00 44"))
     with pytest.raises(TenwaysProtocolError, match="0x0f"):
         decode_status(reframe(protocol.TYPE_READ, len(protocol.STATUS_KEYS), payload))
+
+
+@pytest.mark.parametrize("profile", [LONGTAIL_DUO, AGO], ids=lambda p: p.name)
+@pytest.mark.parametrize("entry", ["0c 04 00 00 04 b1", "09 04 00 00 04 b1", "0a 04 00 00 85 44", "0f 01 44"])
+def test_entry_without_a_value_is_rejected_not_read_as_zero(profile, entry):
+    # An entry the bike answers with no value (size 0) must not become 0: an odometer
+    # going from 120.1 km to 0 would start a bogus trip downstream.
+    empty = bytes.fromhex(entry)[:1] + b"\x00"
+    payload = parse_frame(STATUS_REPLY).payload.replace(bytes.fromhex(entry), empty)
+    assert payload != parse_frame(STATUS_REPLY).payload  # the entry was there
+    with pytest.raises(TenwaysProtocolError, match="missing or malformed"):
+        decode_status(reframe(protocol.TYPE_READ, len(profile.status_keys), payload), profile)
+
+
+def test_optional_entry_without_a_value_becomes_none():
+    payload = parse_frame(STATUS_REPLY).payload.replace(bytes.fromhex("23 02 00 00"), bytes.fromhex("23 00"))
+    status = decode_status(reframe(protocol.TYPE_READ, len(protocol.STATUS_KEYS), payload))
+    assert status.raw_23 is None and status.power_w is None
 
 
 def test_battery_out_of_range_rejected():
